@@ -192,8 +192,8 @@ ui:
                         modes:
                           edit:
                             celExpressions:
-                              - celExpr: "spec.components.engine.storage.size >= original.spec.components.engine.storage.size"
-                                message: "Disk size cannot be decreased"
+                              - celExpr: "spec.components.engine.storage.size >= original.spec.components.engine.storage.size || (has(spec.parameters) && has(spec.parameters.storageScaling) && spec.parameters.storageScaling.enableVolumeShrink == true)"
+                                message: "Enable Allow storage shrink before decreasing disk size"
                   componentsOrder:
                     - cpu
                     - memory
@@ -282,10 +282,8 @@ ui:
                         modes:
                           edit:
                             celExpressions:
-                              # Instances created before config server disk was
-                              # configurable have no original value to compare.
-                              - celExpr: "!has(original.spec.components.configServer.storage.size) || spec.components.configServer.storage.size >= original.spec.components.configServer.storage.size"
-                                message: "Disk size cannot be decreased"
+                              - celExpr: "!has(original.spec.components.configServer.storage.size) || spec.components.configServer.storage.size >= original.spec.components.configServer.storage.size || (has(spec.parameters) && has(spec.parameters.storageScaling) && spec.parameters.storageScaling.enableVolumeShrink == true)"
+                                message: "Enable Allow storage shrink before decreasing disk size"
                   componentsOrder:
                     - cpu
                     - memory
@@ -498,6 +496,13 @@ ui:
             multiline: true
             minRows: 3
             maxRows: 8
+        storageShrink:
+          uiType: toggle
+          path: spec.parameters.storageScaling.enableVolumeShrink
+          fieldParams:
+            label: "Allow storage shrink"
+            defaultValue: false
+            helperText: "When enabled, decreasing disk size replaces and resynchronizes each PVC. The cluster must be healthy with no backup or restore running."
         podSchedulingPolicy:
           uiType: group
           groupType: bordered
@@ -582,6 +587,7 @@ ui:
             helperText: "PBM's restore.downloadChunkMb setting. Chunk size PBM downloads at a time when restoring this database. Leave empty for the PBM default."
       componentsOrder:
         - configuration
+        - storageShrink
         - podSchedulingPolicy
         - backupNumParallelCollections
         - restoreNumParallelCollections
