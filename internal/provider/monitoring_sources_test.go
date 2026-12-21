@@ -431,12 +431,57 @@ func TestMonitoringSources(t *testing.T) {
 		assert.Equal(t, []string{common.ComponentEngine}, endpointComponents(s))
 	})
 
+	t.Run("console audit configuration marks only that component's mixed stream sensitive", func(t *testing.T) {
+		t.Parallel()
+
+		psmdb := livePSMDB(psmdbv1.AppStateReady, true, false)
+		psmdb.Spec.Replsets[0].Configuration = "auditLog:\n  destination: console\n"
+		psmdb.Spec.Sharding.ConfigsvrReplSet.Configuration = "auditLog:\n  destination: file\n  path: /data/db/audit.json\n"
+		c, _ := bindingContext(t, nil, psmdb)
+
+		s, err := p.MonitoringSources(c)
+		require.NoError(t, err)
+		require.Len(t, s.Logs, 3)
+		assert.Equal(t, []string{mongodbLogType, auditLogType}, s.Logs[0].Types)
+		assert.Equal(t, []string{mongodbLogType}, s.Logs[1].Types)
+		assert.Equal(t, []string{mongodbLogType}, s.Logs[2].Types)
+	})
+
+	t.Run("file server logs are omitted while console audit logs are published", func(t *testing.T) {
+		t.Parallel()
+
+		psmdb := livePSMDB(psmdbv1.AppStateReady, false, false)
+		psmdb.Spec.Replsets[0].Configuration = "systemLog:\n  destination: file\n  path: /data/db/mongod.log\nauditLog:\n  destination: console\n"
+		c, _ := bindingContext(t, nil, psmdb)
+
+		s, err := p.MonitoringSources(c)
+		require.NoError(t, err)
+		require.Len(t, s.Logs, 1)
+		assert.Equal(t, []string{auditLogType}, s.Logs[0].Types)
+	})
+
+	t.Run("file-only component logs are not published as a container stream", func(t *testing.T) {
+		t.Parallel()
+
+		psmdb := livePSMDB(psmdbv1.AppStateReady, false, false)
+		psmdb.Spec.Replsets[0].Configuration = "systemLog:\n  destination: file\n  path: /data/db/mongod.log\n"
+		c, _ := bindingContext(t, nil, psmdb)
+
+		s, err := p.MonitoringSources(c)
+		require.NoError(t, err)
+		assert.Empty(t, s.Logs)
+	})
+
 	t.Run("hidden members get their own endpoint once one of them is ready", func(t *testing.T) {
 		t.Parallel()
 
 		withHidden := func() *psmdbv1.PerconaServerMongoDB {
 			psmdb := livePSMDB(psmdbv1.AppStateReady, false, true)
-			psmdb.Spec.Replsets[0].Hidden = psmdbv1.HiddenSpec{Enabled: true, Size: 2}
+			psmdb.Spec.Replsets[0].Hidden = psmdbv1.HiddenSpec{
+				Enabled:       true,
+				Size:          2,
+				Configuration: "auditLog:\n  destination: console\n",
+			}
 			return psmdb
 		}
 		hiddenPod := func(ready corev1.ConditionStatus) *corev1.Pod {
@@ -480,9 +525,11 @@ func TestMonitoringSources(t *testing.T) {
 				assert.Equal(t, tc.want, logComponents(s))
 				if slices.Contains(tc.want, common.ComponentHidden) {
 					assert.Equal(t, "mongod-hidden", s.Logs[len(s.Logs)-1].Container)
+					assert.Equal(t, []string{mongodbLogType, auditLogType}, s.Logs[len(s.Logs)-1].Types)
 				}
 			})
 		}
+
 	})
 
 	t.Run("metrics are absent without the exporter, while native logs remain published", func(t *testing.T) {
@@ -514,6 +561,7 @@ func TestMonitoringSources(t *testing.T) {
 				assert.Empty(t, s.Logs)
 			})
 		}
+
 	})
 
 	t.Run("an API error reading the engine CR is returned, not published as no endpoints", func(t *testing.T) {
@@ -569,5 +617,35 @@ func TestMonitoringSources(t *testing.T) {
 				assert.Equal(t, tc.want, logComponents(s))
 			})
 		}
+
 	})
+}
+
+func TestLogsOnConsole(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name          string
+		configuration psmdbv1.MongoConfiguration
+		server        bool
+		audit         bool
+	}{
+		{name: "default server and console audit", configuration: "auditLog:\n  destination: console\n", server: true, audit: true},
+		{name: "case and whitespace", configuration: "auditLog:\n  destination: ' CONSOLE '\n", server: true, audit: true},
+		{name: "file audit", configuration: "auditLog:\n  destination: file\n  path: /data/db/audit.json\n", server: true},
+		{name: "syslog audit", configuration: "auditLog:\n  destination: syslog\n", server: true},
+		{name: "console server", configuration: "systemLog:\n  destination: console\n", server: true},
+		{name: "file server and console audit", configuration: "systemLog:\n  destination: file\nauditLog:\n  destination: console\n", audit: true},
+		{name: "file server and absent audit", configuration: "systemLog:\n  destination: file\n"},
+		{name: "absent", configuration: "systemLog:\n  verbosity: 1\n", server: true},
+		{name: "malformed", configuration: "auditLog: ["},
+		{name: "wrong shape", configuration: "auditLog: console\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server, audit := logsOnConsole(tt.configuration)
+			assert.Equal(t, tt.server, server)
+			assert.Equal(t, tt.audit, audit)
+		})
+	}
 }
